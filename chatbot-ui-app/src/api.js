@@ -67,6 +67,27 @@ export function processGrievance(file, language = "en") {
     });
 }
 
+
+export function generateVoiceLetter(
+    transcript,
+    language = "en",
+    existingLetter = ""
+) {
+    return postJson("/grievance/voice/generate", {
+        transcript,
+        language,
+        existing_letter: existingLetter,
+    });
+}
+
+export function submitVoiceGrievance(letter, language = "en") {
+    return postJson("/grievance/voice/submit", {
+        letter,
+        language,
+    });
+}
+
+
 export function getDepartments() {
     return request("/departments");
 }

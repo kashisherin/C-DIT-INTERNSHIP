@@ -1,5 +1,6 @@
 import { useState } from "react";
 import GrievanceUpload from "../components/GrievanceUpload";
+import VoiceGrievance from "../components/VoiceGrievance";
 import { useLanguage } from "../context/LanguageContext";
 
 const FIELD =
@@ -27,6 +28,7 @@ export default function CitizenPage() {
     const [department, setDepartment] = useState("");
     const [departmentReason, setDepartmentReason] = useState("");
     const [registration, setRegistration] = useState(null);
+    const [inputMode, setInputMode] = useState("upload");
 
     const { language } = useLanguage();
     const isMalayalam = language === "ml";
@@ -157,14 +159,50 @@ export default function CitizenPage() {
                         </div>
                     </div>
                 )}
+                {/* Grievance input mode selection */}
+                <div className="mb-6 flex flex-wrap gap-3">
+                    <button
+                        type="button"
+                        onClick={() => setInputMode("upload")}
+                        className={`rounded-xl px-5 py-3 font-medium ${
+                            inputMode === "upload"
+                                ? "bg-blue-600 text-white"
+                                : "border border-gray-300 bg-white text-gray-700"
+                        }`}
+                    >
+                        {isMalayalam ? "ഫയൽ അപ്‌ലോഡ്" : "File Upload"}
+                    </button>
+
+                    <button
+                        type="button"
+                        onClick={() => setInputMode("voice")}
+                        className={`rounded-xl px-5 py-3 font-medium ${
+                            inputMode === "voice"
+                                ? "bg-blue-600 text-white"
+                                : "border border-gray-300 bg-white text-gray-700"
+                        }`}
+                    >
+                        {isMalayalam
+                            ? "ശബ്ദം ഉപയോഗിച്ച് പരാതി എഴുതുക"
+                            : "Write Grievance Letter Using Voice"}
+                    </button>
+                </div>
+
 
                 {/* Grievance upload and AI-generated details */}
                 <div className="grid gap-8 lg:grid-cols-2">
                     <div className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
-                        <GrievanceUpload
-                            onResult={handleResult}
-                            onClear={handleClear}
-                        />
+                        {inputMode === "upload" ? (
+                            <GrievanceUpload
+                                onResult={handleResult}
+                                onClear={handleClear}
+                            />
+                        ) : (
+                            <VoiceGrievance
+                                onResult={handleResult}
+                                onClear={handleClear}
+                            />
+                        )}
                     </div>
 
                     <div className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">

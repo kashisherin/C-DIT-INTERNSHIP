@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from typing import Literal
 from fastapi.responses import FileResponse
-
+from speech.stt import transcribe_audio
 import mimetypes
 import os
 import shutil
@@ -246,6 +246,24 @@ class LanguageRequest(BaseModel):
         max_length=12000,
     )
 
+class VoiceLetterGenerateRequest(BaseModel):
+    transcript: str = Field(
+        min_length=1,
+        max_length=12000,
+    )
+    language: Literal["en", "ml"]
+    existing_letter: str = Field(
+        default="",
+        max_length=20000,
+    )
+
+
+class VoiceGrievanceSubmitRequest(BaseModel):
+    letter: str = Field(
+        min_length=1,
+        max_length=20000,
+    )
+    language: Literal["en", "ml"]
 
 class OfficialHistoryMessage(BaseModel):
     role: Literal["user", "assistant"]
@@ -734,6 +752,134 @@ def process_grievance(
         status=registration["status"],
     )
 
+# ============================================================
+# VOICE GRIEVANCE LETTER GENERATION API
+# ============================================================
+
+@app.post("/grievance/voice/generate")
+def generate_voice_grievance_letter(
+    request: VoiceLetterGenerateRequest,
+):
+    supported_languages = {
+        "en": "English",
+        "ml": "Malayalam",
+    }
+
+    output_language = supported_languages.get(request.language)
+
+    try:
+        letter = grievance.generate_grievance_letter(
+            transcript=request.transcript,
+            output_language=output_language,
+            existing_letter=request.existing_letter,
+        )
+
+        return {
+            "letter": letter,
+            "language": request.language,
+        }
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=400,
+            detail=str(error),
+        ) from error
+
+    except Exception as error:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Voice letter generation failed: {error}",
+        ) from error
+
+# ============================================================
+# VOICE GRIEVANCE SUBMISSION API
+# ============================================================
+
+@app.post(
+    "/grievance/voice/submit",
+    response_model=grievance.GrievanceResult,
+)
+def submit_voice_grievance(
+    request: VoiceGrievanceSubmitRequest,
+):
+    supported_languages = {
+        "en": "English",
+        "ml": "Malayalam",
+    }
+
+    output_language = supported_languages.get(
+        request.language
+    )
+
+    if output_language is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported language.",
+        )
+
+    # Step 1: Analyze the citizen-approved letter.
+    try:
+        result = grievance.analyze_grievance_text(
+            letter=request.letter,
+            output_language=output_language,
+        )
+
+    except Exception as error:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Grievance analysis failed: {error}",
+        ) from error
+
+    # Step 2: Generate the final PDF.
+    try:
+        pdf_bytes = grievance.generate_grievance_pdf(
+            letter=request.letter,
+            output_language=output_language,
+        )
+
+    except Exception as error:
+        raise HTTPException(
+            status_code=500,
+            detail=f"PDF generation failed: {error}",
+        ) from error
+
+    # Step 3: Register using the existing database workflow.
+    name, _handles = grievance.DEPARTMENTS[
+        result.department
+    ]
+
+    try:
+        registration = database.register_grievance(
+            department_code=result.department,
+            original_filename="voice_grievance.pdf",
+            document_bytes=pdf_bytes,
+            summary=result.summary,
+            description=result.description,
+            department_reason=result.department_reason,
+            citizen_name=result.citizen_name,
+            original_language="unknown",
+            response_language=request.language,
+        )
+
+    except Exception as error:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Grievance registration failed: {error}",
+        ) from error
+
+    # Step 4: Return the same response as file upload.
+    return grievance.GrievanceResult(
+        summary=result.summary,
+        description=result.description,
+        department=result.department,
+        department_name=name,
+        department_reason=result.department_reason,
+        pages_read=1,
+        citizen_name=result.citizen_name,
+        grievance_id=registration["grievance_id"],
+        department_slot=registration["department_slot"],
+        status=registration["status"],
+    )
 
 # ============================================================
 # 15. OFFICIAL GRIEVANCE MANAGEMENT API
@@ -1357,3 +1503,45 @@ def official_database_clear_all(
             status_code=500,
             detail=f"Could not clear the grievance database: {error}",
         ) from error
+@app.post("/speech/transcribe")
+async def speech_transcribe(file: UploadFile):
+    audio_bytes = await file.read()
+
+    if not audio_bytes:
+        raise HTTPException(
+            status_code=400,
+            detail="Audio file is empty."
+        )
+
+    if len(audio_bytes) > 15 * 1024 * 1024:
+        raise HTTPException(
+            status_code=400,
+            detail="Audio file exceeds 15 MB."
+        )
+
+    suffix = Path(file.filename or "recording.wav").suffix
+
+    with tempfile.NamedTemporaryFile(
+        suffix=suffix,
+        delete=False
+    ) as temp_file:
+        temp_file.write(audio_bytes)
+        temp_path = temp_file.name
+
+    try:
+        transcription = transcribe_audio(temp_path)
+
+        return {
+            "language": "ml",
+            "transcription": transcription
+        }
+
+    except Exception as error:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Speech recognition failed: {str(error)}"
+        )
+
+    finally:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)

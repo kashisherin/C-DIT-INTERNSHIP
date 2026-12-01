@@ -30,7 +30,19 @@ from google.genai import types
 
 from PIL import Image, ImageOps
 from pydantic import BaseModel, ConfigDict, Field
+from xml.sax.saxutils import escape
 
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.enums import TA_LEFT
+from reportlab.lib.units import mm
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.platypus import (
+    SimpleDocTemplate,
+    Paragraph,
+    Spacer,
+)
 
 # ============================================================
 # 1. SETTINGS
@@ -841,3 +853,317 @@ class GrievanceResult(BaseModel):
     status: str
 
     citizen_name: str
+
+# ============================================================
+# 10. VOICE-BASED GRIEVANCE LETTER GENERATION
+# ============================================================
+
+def generate_grievance_letter(
+    transcript: str,
+    output_language: str = "English",
+    existing_letter: str = "",
+) -> str:
+    """
+    Generate or revise a formal grievance letter from speech text.
+
+    This function only generates the letter.
+    It does not register or submit a grievance.
+    """
+
+    if not transcript or not transcript.strip():
+        raise ValueError("Speech transcript cannot be empty.")
+
+    if output_language not in ("English", "Malayalam"):
+        raise ValueError("Unsupported output language.")
+
+    prompt = f"""
+You are an assistant that prepares formal grievance letters
+addressed to the Chief Minister of Kerala.
+
+TASK:
+Generate a formal grievance letter using the citizen's information.
+
+OUTPUT LANGUAGE:
+{output_language}
+
+RECIPIENT ADDRESS:
+To
+Chief Minister of Kerala
+Government Secretariat
+Thiruvananthapuram – 695 001, Kerala
+
+CITIZEN'S SPEECH:
+{transcript}
+
+PREVIOUS LETTER:
+{existing_letter if existing_letter else "No previous letter."}
+
+INSTRUCTIONS:
+
+1. Write the complete letter in the requested output language.
+2. Use a formal, respectful and professional tone.
+3. Include the recipient address shown above.
+4. Include the date only if it is supplied in the citizen's information.
+5. Include the citizen's name, address and contact details only
+   if they are explicitly provided.
+6. Never invent the citizen's address, name, date or contact details.
+7. Clearly describe the grievance and the location of the issue
+   if provided.
+8. Include the action requested by the citizen.
+9. Use a suitable subject and formal salutation.
+10. If a previous letter exists, preserve its relevant information
+    and incorporate the new speech as an update or correction.
+11. Do not introduce facts, allegations or promises that the
+    citizen did not provide.
+12. Return only the complete grievance letter.
+    Do not include explanations or markdown code fences.
+
+LETTER STRUCTURE:
+
+From: (only if citizen address is available)
+
+To:
+Chief Minister of Kerala
+Government Secretariat
+Thiruvananthapuram – 695 001, Kerala
+
+Date: (only if provided)
+
+Subject:
+
+Respected Sir/Madam,
+
+[Grievance details and requested action]
+
+Yours faithfully,
+
+[Citizen name, only if provided]
+"""
+
+    try:
+        response = gemma_client.models.generate_content(
+            model=VISION_MODEL,
+            contents=prompt,
+        )
+
+        letter = response.text
+
+        if not letter or not letter.strip():
+            raise ValueError("Gemma returned an empty grievance letter.")
+
+        return letter.strip()
+
+    except Exception as error:
+        raise RuntimeError(
+            f"Grievance letter generation failed: {error}"
+        ) from error
+
+# ============================================================
+# 11. VOICE LETTER TEXT ANALYSIS
+# ============================================================
+
+def analyze_grievance_text(
+    letter: str,
+    output_language: str = "English",
+) -> GrievanceAnalysis:
+    """
+    Analyze the citizen's final grievance letter.
+
+    Extracts grievance details and classifies the department.
+    Does not register or submit the grievance.
+    """
+
+    if not letter or not letter.strip():
+        raise ValueError("Grievance letter cannot be empty.")
+
+    if output_language not in ("English", "Malayalam"):
+        raise ValueError("Unsupported output language.")
+
+    department_details = "\n".join(
+        f"- {code}: {name}. Handles: {responsibilities}"
+        for code, (name, responsibilities) in DEPARTMENTS.items()
+    )
+
+    prompt = f"""
+You are a careful grievance analysis assistant
+for the Kerala Public Grievance Cell.
+
+Analyze the citizen's final grievance letter.
+
+OUTPUT LANGUAGE: {output_language}
+
+GRIEVANCE LETTER:
+{letter}
+
+AVAILABLE DEPARTMENTS:
+{department_details}
+
+INSTRUCTIONS:
+
+1. Extract the citizen's name exactly as written.
+2. If the name is missing, return an empty string.
+3. Generate a concise two or three sentence summary.
+4. Generate a detailed description preserving the actual facts.
+5. Select exactly ONE department code from the available list.
+6. Select OTHER if the department is uncertain.
+7. Explain the department selection using only the complaint details.
+8. Do not invent names, dates, addresses, locations or facts.
+9. Write summary, description and department_reason
+   in {output_language}.
+10. Preserve the original script of the citizen's name.
+
+Return ONLY a valid JSON object with these exact fields:
+
+{{
+    "citizen_name": "",
+    "summary": "",
+    "description": "",
+    "department": "KWA",
+    "department_reason": ""
+}}
+"""
+
+    try:
+        response = gemma_client.models.generate_content(
+            model=VISION_MODEL,
+            contents=prompt,
+        )
+
+        content = response.text
+
+        if not content or not content.strip():
+            raise ValueError("Gemma returned an empty analysis.")
+
+        content = content.strip()
+
+        if content.startswith("```"):
+            content = content.split("\n", 1)[-1]
+            content = content.rsplit("```", 1)[0].strip()
+
+        result_data = json.loads(content)
+
+        result = GrievanceAnalysis.model_validate(result_data)
+
+        if result.department not in DEPARTMENTS:
+            raise ValueError("Unknown department returned by the model.")
+
+        return result
+
+    except Exception as error:
+        raise RuntimeError(
+            f"Grievance text analysis failed: {error}"
+        ) from error
+
+# ============================================================
+# 12. GENERATE GRIEVANCE LETTER PDF
+# ============================================================
+
+def generate_grievance_pdf(
+    letter: str,
+    output_language: str = "English",
+) -> bytes:
+    """
+    Convert the citizen-approved grievance letter into an A4 PDF.
+    Returns PDF bytes without saving or registering a grievance.
+    """
+
+    if not letter or not letter.strip():
+        raise ValueError("Grievance letter cannot be empty.")
+
+    if output_language not in ("English", "Malayalam"):
+        raise ValueError("Unsupported output language.")
+
+    import re
+
+    from reportlab.lib import colors
+
+    from reportlab.platypus import KeepTogether
+
+    font_name = "Helvetica"
+    font_bold = "Helvetica-Bold"
+
+    if output_language == "Malayalam":
+        font_name = "NotoMalayalam"
+        font_bold = "NotoMalayalam"
+
+        font_path = (
+            BASE_DIR
+            / "assets"
+            / "fonts"
+            / "NotoSansMalayalam.ttf"
+        )
+
+        if not font_path.exists():
+            raise FileNotFoundError(
+                f"Malayalam font not found: {font_path}"
+            )
+
+        if "NotoMalayalam" not in pdfmetrics.getRegisteredFontNames():
+            pdfmetrics.registerFont(
+                TTFont(
+                    "NotoMalayalam",
+                    str(font_path),
+                    shapable=True,
+                )
+            )
+
+    pdf_buffer = io.BytesIO()
+
+    document = SimpleDocTemplate(
+        pdf_buffer,
+        pagesize=A4,
+        rightMargin=22 * mm,
+        leftMargin=22 * mm,
+        topMargin=20 * mm,
+        bottomMargin=20 * mm,
+        title="Grievance Letter",
+    )
+
+    styles = getSampleStyleSheet()
+
+    body_style = ParagraphStyle(
+        "GrievanceBody",
+        parent=styles["Normal"],
+        fontName=font_name,
+        fontSize=11,
+        leading=18,
+        alignment=TA_LEFT,
+        spaceAfter=8,
+        textColor=colors.black,
+    )
+
+    heading_style = ParagraphStyle(
+        "GrievanceHeading",
+        parent=body_style,
+        fontName=font_bold,
+        fontSize=11,
+        leading=18,
+        spaceAfter=5,
+    )
+
+    story = []
+
+    for raw_line in letter.strip().splitlines():
+        line = raw_line.strip()
+
+        if not line:
+            story.append(Spacer(1, 5))
+            continue
+
+        safe_line = escape(line)
+
+        # Highlight the subject heading.
+        if re.match(r"^(Subject|വിഷയം)\s*:", line, re.IGNORECASE):
+            story.append(
+                Paragraph(safe_line, heading_style)
+            )
+        else:
+            story.append(
+                Paragraph(safe_line, body_style)
+            )
+
+    document.build(story)
+
+    pdf_buffer.seek(0)
+
+    return pdf_buffer.getvalue()

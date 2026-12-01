@@ -25,9 +25,12 @@ export default function OfficialPage({ onLogout, username }) {
     const [history, setHistory] = useState([]);
     const [input, setInput] = useState("");
     const [loading, setLoading] = useState(false);
+    const [isListening, setIsListening] = useState(false);
+    const [voiceError, setVoiceError] = useState("");
 
     const bottomRef = useRef(null);
     const inputRef = useRef(null);
+    const recognitionRef = useRef(null);
 
     // Update the welcome message when the language changes.
     useEffect(() => {
@@ -54,6 +57,84 @@ export default function OfficialPage({ onLogout, username }) {
             behavior: "smooth",
         });
     }, [messages, loading]);
+
+    // Start or stop browser speech recognition for the official chat input.
+    function toggleVoiceInput() {
+        if (isListening) {
+            recognitionRef.current?.stop();
+            setIsListening(false);
+            return;
+        }
+
+        const SpeechRecognition =
+            window.SpeechRecognition || window.webkitSpeechRecognition;
+
+        if (!SpeechRecognition) {
+            setVoiceError(
+                isMalayalam
+                    ? "ഈ ബ്രൗസറിൽ ശബ്ദ തിരിച്ചറിയൽ ലഭ്യമല്ല. Chrome ഉപയോഗിക്കുക."
+                    : "Speech recognition is not supported in this browser. Please use Chrome."
+            );
+            return;
+        }
+
+        setVoiceError("");
+        const recognition = new SpeechRecognition();
+        recognition.lang = isMalayalam ? "ml-IN" : "en-IN";
+        recognition.continuous = true;
+        recognition.interimResults = false;
+
+        recognition.onresult = (event) => {
+            let spokenText = "";
+            for (let i = event.resultIndex; i < event.results.length; i++) {
+                if (event.results[i].isFinal) {
+                    spokenText += event.results[i][0].transcript;
+                }
+            }
+
+            if (spokenText.trim()) {
+                setInput((previous) =>
+                    `${previous}${previous && !previous.endsWith(" ") ? " " : ""}${spokenText.trim()}`
+                );
+            }
+        };
+
+        recognition.onerror = (event) => {
+            setIsListening(false);
+            if (event.error !== "no-speech" && event.error !== "aborted") {
+                setVoiceError(
+                    isMalayalam
+                        ? "ശബ്ദം തിരിച്ചറിയാനായില്ല. വീണ്ടും ശ്രമിക്കുക."
+                        : `Could not recognize speech (${event.error}). Please try again.`
+                );
+            }
+        };
+
+        recognition.onend = () => {
+            setIsListening(false);
+            recognitionRef.current = null;
+        };
+
+        recognitionRef.current = recognition;
+        try {
+            recognition.start();
+            setIsListening(true);
+        } catch (error) {
+            setIsListening(false);
+            recognitionRef.current = null;
+            setVoiceError(
+                isMalayalam
+                    ? "മൈക്രോഫോൺ ആരംഭിക്കാനായില്ല. വീണ്ടും ശ്രമിക്കുക."
+                    : "Could not start the microphone. Please try again."
+            );
+        }
+    }
+
+    useEffect(() => {
+        return () => {
+            recognitionRef.current?.stop();
+        };
+    }, []);
 
     // Send the official's question to the backend.
     async function handleSend(question) {
@@ -355,6 +436,23 @@ export default function OfficialPage({ onLogout, username }) {
                     />
 
                     <button
+                        type="button"
+                        onClick={toggleVoiceInput}
+                        disabled={loading}
+                        title={isListening
+                            ? (isMalayalam ? "റെക്കോർഡിംഗ് നിർത്തുക" : "Stop recording")
+                            : (isMalayalam ? "ശബ്ദം ഉപയോഗിച്ച് പറയുക" : "Speak using microphone")}
+                        aria-label={isListening ? "Stop voice input" : "Start voice input"}
+                        className={`shrink-0 rounded-xl px-4 py-3 text-lg font-medium text-white transition ${
+                            isListening
+                                ? "bg-red-600 hover:bg-red-700"
+                                : "bg-slate-700 hover:bg-slate-800"
+                        } disabled:cursor-not-allowed disabled:opacity-50`}
+                    >
+                        {isListening ? "■" : "🎙️"}
+                    </button>
+
+                    <button
                         type="submit"
                         disabled={loading || !input.trim()}
                         className="rounded-xl bg-blue-600 px-5 py-3 font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-gray-300"
@@ -363,6 +461,18 @@ export default function OfficialPage({ onLogout, username }) {
                     </button>
 
                 </div>
+
+                {voiceError && (
+                    <p role="alert" className="mx-auto mt-2 max-w-5xl text-sm text-red-600">
+                        {voiceError}
+                    </p>
+                )}
+
+                {isListening && (
+                    <p className="mx-auto mt-2 max-w-5xl text-sm text-red-600">
+                        {isMalayalam ? "കേൾക്കുന്നു... സംസാരിക്കുക. നിർത്താൻ മൈക്ക് അമർത്തുക." : "Listening... Speak now. Click the microphone to stop."}
+                    </p>
+                )}
 
                 <p className="mx-auto mt-2 max-w-5xl text-center text-xs text-gray-400">
                     {isMalayalam

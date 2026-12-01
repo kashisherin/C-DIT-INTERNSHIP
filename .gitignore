@@ -1,29 +1,71 @@
-# Python cache
+
+# ==============================
+# Python Cache
+# ==============================
 __pycache__/
 *.py[cod]
 *$py.class
 
-# Virtual environments
+# ==============================
+# Virtual Environments
+# ==============================
+speech-env/
 venv/
 .venv/
 env/
 ENV/
 
-# ChromaDB generated database
+# ==============================
+# ChromaDB
+# ==============================
 chroma_db/
 
-# Environment variables and secrets
+# ==============================
+# Environment Variables / Secrets
+# ==============================
 .env
 .env.*
 !.env.example
 
-# IDE and editor files
+# ==============================
+# IDE and Editor Files
+# ==============================
 .vscode/
 .idea/
 
-# OS files
+# ==============================
+# OS Files
+# ==============================
 .DS_Store
-Thumbs.dbchatbot-ui/ 
+Thumbs.db
 
-# Machine Learning models
+# ==============================
+# Node.js
+# ==============================
+node_modules/
+dist/
+build/
+.npm/
+
+# ==============================
+# Machine Learning Models
+# ==============================
 models/
+*.gguf
+*.onnx
+*.pt
+*.pth
+*.safetensors
+
+# ==============================
+# Logs and Temporary Files
+# ==============================
+*.log
+*.tmp
+temp/
+tmp/
+
+# ==============================
+# Jupyter
+# ==============================
+.ipynb_checkpoints/
