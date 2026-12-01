@@ -1503,39 +1503,4 @@ def official_database_clear_all(
             status_code=500,
             detail=f"Could not clear the grievance database: {error}",
         ) from error
-@app.post("/speech/transcribe")
-async def speech_transcribe(file: UploadFile):
-    audio_bytes = await file.read()
 
-    if not audio_bytes:
-        raise HTTPException(
-            status_code=400,
-            detail="Audio file is empty."
-        )
-
-    if len(audio_bytes) > 15 * 1024 * 1024:
-        raise HTTPException(
-            status_code=400,
-            detail="Audio file exceeds 15 MB."
-        )
-
-    suffix = Path(file.filename or "recording.wav").suffix
-
-    with tempfile.NamedTemporaryFile(
-        suffix=suffix,
-        delete=False
-    ) as temp_file:
-        temp_file.write(audio_bytes)
-        temp_path = temp_file.name
-
-    
-
-    except Exception as error:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Speech recognition failed: {str(error)}"
-        )
-
-    finally:
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
