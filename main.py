@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from typing import Literal
 from fastapi.responses import FileResponse
-from speech.stt import transcribe_audio
+
 import mimetypes
 import os
 import shutil
@@ -1528,13 +1528,7 @@ async def speech_transcribe(file: UploadFile):
         temp_file.write(audio_bytes)
         temp_path = temp_file.name
 
-    try:
-        transcription = transcribe_audio(temp_path)
-
-        return {
-            "language": "ml",
-            "transcription": transcription
-        }
+    
 
     except Exception as error:
         raise HTTPException(
