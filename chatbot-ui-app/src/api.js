@@ -80,6 +80,10 @@ export function generateVoiceLetter(
     });
 }
 
+export function synthesizeSpeech(text, language = "ml") {
+    return postJson("/speech/tts", { text, language });
+}
+
 export function submitVoiceGrievance(letter, language = "en") {
     return postJson("/grievance/voice/submit", {
         letter,
@@ -87,6 +91,11 @@ export function submitVoiceGrievance(letter, language = "en") {
     });
 }
 
+export function speakMalayalam(text) {
+    return postJson("/speech/bhashini/tts", {
+        text,
+    });
+}
 
 export function getDepartments() {
     return request("/departments");

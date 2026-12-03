@@ -3,6 +3,8 @@ import { useState, useRef, useEffect } from "react";
 import {
     generateVoiceLetter,
     submitVoiceGrievance,
+    synthesizeSpeech,
+    speakMalayalam,
 } from "../api";
 import { useLanguage } from "../context/LanguageContext";
 
@@ -116,6 +118,9 @@ export default function VoiceGrievance({ onResult, onClear }) {
     const finalTranscriptRef = useRef("");
     const answersRef = useRef({});
     const speechRef = useRef(null);
+    const audioRef = useRef(null);
+    const audioUrlRef = useRef(null);
+    
 
     const currentQuestion = questions[currentStep];
 
@@ -130,19 +135,104 @@ export default function VoiceGrievance({ onResult, onClear }) {
             if ("speechSynthesis" in window) {
                 window.speechSynthesis.cancel();
             }
+            if (audioRef.current) {
+                audioRef.current.pause();
+                audioRef.current = null;
+            }
+
+            if (audioUrlRef.current) {
+                URL.revokeObjectURL(audioUrlRef.current);
+                audioUrlRef.current = null;
+            }
+            if (audioRef.current) {
+                audioRef.current.pause();
+                audioRef.current.src = "";
+                audioRef.current = null;
+            }
         };
     }, []);
 
-    function speakQuestion(text) {
+    
+    async function speakQuestion(text) {
+        // Stop any previous speech or audio.
+        if ("speechSynthesis" in window) {
+            window.speechSynthesis.cancel();
+        }
+
+        if (audioRef.current) {
+            audioRef.current.pause();
+            audioRef.current = null;
+        }
+
+        if (audioUrlRef.current) {
+            URL.revokeObjectURL(audioUrlRef.current);
+            audioUrlRef.current = null;
+        }
+
+        setIsSpeaking(false);
+        setError("");
+
+        // Use BHASHINI for Malayalam.
+        if (isMalayalam) {
+            try {
+                setIsSpeaking(true);
+
+                const result = await speakMalayalam(text);
+
+                const binary = atob(result.audio_base64);
+                const bytes = new Uint8Array(binary.length);
+
+                for (let i = 0; i < binary.length; i++) {
+                    bytes[i] = binary.charCodeAt(i);
+                }
+
+                const blob = new Blob(
+                    [bytes],
+                    { type: result.mime_type || "audio/wav" }
+                );
+
+                const audioUrl = URL.createObjectURL(blob);
+                audioUrlRef.current = audioUrl;
+
+                const audio = new Audio(audioUrl);
+                audioRef.current = audio;
+
+                audio.onended = () => {
+                    URL.revokeObjectURL(audioUrl);
+                    audioUrlRef.current = null;
+                    audioRef.current = null;
+                    setIsSpeaking(false);
+                };
+
+                audio.onerror = () => {
+                    URL.revokeObjectURL(audioUrl);
+                    audioUrlRef.current = null;
+                    audioRef.current = null;
+                    setIsSpeaking(false);
+                    setError("Malayalam audio playback failed.");
+                };
+
+                await audio.play();
+
+            } catch (err) {
+                setIsSpeaking(false);
+                setError(
+                    `Malayalam speech error: ${err.message}`
+                );
+            }
+
+            return;
+        }
+
+        // Preserve existing browser speech for English.
         if (!("speechSynthesis" in window)) {
             setIsSpeaking(false);
             return;
         }
 
-        window.speechSynthesis.cancel();
-
         const utterance = new SpeechSynthesisUtterance(text);
-        utterance.lang = isMalayalam ? "ml-IN" : "en-IN";
+
+        utterance.lang = "en-IN";
         utterance.rate = 0.9;
 
         utterance.onstart = () => setIsSpeaking(true);
@@ -152,6 +242,7 @@ export default function VoiceGrievance({ onResult, onClear }) {
         speechRef.current = utterance;
         window.speechSynthesis.speak(utterance);
     }
+
 
     function stopListening() {
         if (recognitionRef.current) {
@@ -165,6 +256,11 @@ export default function VoiceGrievance({ onResult, onClear }) {
     }
 
     function startListening() {
+        if (audioRef.current) {
+            audioRef.current.pause();
+            audioRef.current = null;
+            setIsSpeaking(false);
+        }
         const SpeechRecognition =
             window.SpeechRecognition ||
             window.webkitSpeechRecognition;
@@ -382,6 +478,11 @@ export default function VoiceGrievance({ onResult, onClear }) {
         if ("speechSynthesis" in window) {
             window.speechSynthesis.cancel();
         }
+        if (audioRef.current) {
+            audioRef.current.pause();
+            audioRef.current = null;
+        }
+        setIsSpeaking(false);
 
         setAnswers({});
         answersRef.current = {};

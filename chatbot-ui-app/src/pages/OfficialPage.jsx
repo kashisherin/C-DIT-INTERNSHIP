@@ -1,7 +1,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
-import { askOfficialQuestion,updateGrievanceStatus, } from "../api";
+import { askOfficialQuestion, updateGrievanceStatus, speakMalayalam } from "../api";
 import { useLanguage } from "../context/LanguageContext";
 
 const API_URL =
@@ -19,6 +19,7 @@ export default function OfficialPage({ onLogout, username }) {
         {
             role: "assistant",
             text: welcomeMessage,
+            language,
         },
     ]);
 
@@ -31,6 +32,10 @@ export default function OfficialPage({ onLogout, username }) {
     const bottomRef = useRef(null);
     const inputRef = useRef(null);
     const recognitionRef = useRef(null);
+    const audioRef = useRef(null);
+    const audioUrlRef = useRef(null);
+    const speechRequestRef = useRef(0);
+    const [speakingIndex, setSpeakingIndex] = useState(null);
 
     // Update the welcome message when the language changes.
     useEffect(() => {
@@ -43,6 +48,7 @@ export default function OfficialPage({ onLogout, username }) {
                     {
                         role: "assistant",
                         text: welcomeMessage,
+                        language,
                     },
                 ];
             }
@@ -178,6 +184,7 @@ export default function OfficialPage({ onLogout, username }) {
                     action: result.action,
                     data: result.data,
                     count: result.count,
+                    language,
                 },
             ]);
 
@@ -235,6 +242,168 @@ export default function OfficialPage({ onLogout, username }) {
         }
     }
 
+    function stopAssistantSpeech() {
+        speechRequestRef.current += 1;
+
+        if (audioRef.current) {
+            audioRef.current.pause();
+            audioRef.current = null;
+        }
+
+        if (audioUrlRef.current) {
+            URL.revokeObjectURL(audioUrlRef.current);
+            audioUrlRef.current = null;
+        }
+
+        if ("speechSynthesis" in window) {
+            window.speechSynthesis.cancel();
+        }
+
+        setSpeakingIndex(null);
+    }
+
+    function getFullReplyText(message) {
+        const isMalayalamReply = (message.language || language) === "ml";
+        const data = message.data;
+        const lines = [message.text || ""];
+
+        if (data && data.grievance_id) {
+            lines.push(
+                isMalayalamReply ? "പരാതിയുടെ വിശദാംശങ്ങൾ" : "Grievance details",
+                `${isMalayalamReply ? "രജിസ്ട്രേഷൻ ID" : "Registration ID"}: ${data.grievance_id}`,
+                `${isMalayalamReply ? "സ്ലോട്ട്" : "Slot"}: ${data.department_slot ?? "—"}`,
+                `${isMalayalamReply ? "പൗരന്റെ പേര്" : "Citizen name"}: ${data.citizen_name || (isMalayalamReply ? "പേര് ലഭ്യമല്ല" : "Name not available")}`,
+                `${isMalayalamReply ? "വകുപ്പ്" : "Department"}: ${data.department_code ?? "—"}`,
+                `${isMalayalamReply ? "നില" : "Status"}: ${data.status ?? "—"}`,
+                `${isMalayalamReply ? "രജിസ്റ്റർ ചെയ്ത തീയതി" : "Registered date"}: ${data.registered_at ?? "—"}`,
+                `${isMalayalamReply ? "സംഗ്രഹം" : "Summary"}: ${data.summary ?? ""}`,
+                `${isMalayalamReply ? "വിശദീകരണം" : "Description"}: ${data.description ?? ""}`
+            );
+            if (data.department_reason) {
+                lines.push(`${isMalayalamReply ? "വകുപ്പ് നിർദ്ദേശിച്ചതിന്റെ കാരണം" : "Department reason"}: ${data.department_reason}`);
+            }
+        } else if (Array.isArray(data)) {
+            lines.push(isMalayalamReply ? `കണ്ടെത്തിയ രേഖകൾ: ${message.count ?? data.length}` : `Retrieved records: ${message.count ?? data.length}`);
+            data.forEach((record, index) => {
+                lines.push(
+                    `${isMalayalamReply ? "രേഖ" : "Record"} ${index + 1}: ` +
+                    `${isMalayalamReply ? "സ്ലോട്ട്" : "Slot"} ${record.department_slot ?? "—"}, ` +
+                    `${isMalayalamReply ? "പേര്" : "Name"} ${record.citizen_name || (isMalayalamReply ? "ലഭ്യമല്ല" : "Not available")}, ` +
+                    `${isMalayalamReply ? "പരാതി ID" : "Grievance ID"} ${record.grievance_id ?? "—"}, ` +
+                    `${isMalayalamReply ? "വകുപ്പ്" : "Department"} ${record.department_code ?? "—"}, ` +
+                    `${isMalayalamReply ? "നില" : "Status"} ${record.status ?? "—"}`
+                );
+            });
+        } else if (data && Array.isArray(data.departments)) {
+            lines.push(
+                `${isMalayalamReply ? "ആകെ രജിസ്റ്റർ ചെയ്ത പരാതികൾ" : "Total registered grievances"}: ${data.total}`
+            );
+            data.departments.forEach((department) => {
+                lines.push(`${department.department_code}: ${department.total}`);
+            });
+        }
+
+        return lines.filter(Boolean).join(". ");
+    }
+
+    async function playAssistantSpeech(message, index) {
+        const fullReplyText = getFullReplyText(message);
+        if (!fullReplyText.trim()) return;
+
+        // Clicking the active speaker button stops playback.
+        if (speakingIndex === index) {
+            stopAssistantSpeech();
+            return;
+        }
+
+        stopAssistantSpeech();
+        const requestId = speechRequestRef.current;
+        setSpeakingIndex(index);
+
+        try {
+            const messageLanguage = message.language || language;
+
+            if (messageLanguage === "ml") {
+                const result = await speakMalayalam(fullReplyText);
+
+                // Ignore a response if the user stopped or replaced playback.
+                if (requestId !== speechRequestRef.current) return;
+
+                const binary = window.atob(result.audio_base64);
+                const bytes = new Uint8Array(binary.length);
+                for (let i = 0; i < binary.length; i++) {
+                    bytes[i] = binary.charCodeAt(i);
+                }
+
+                const blob = new Blob([bytes], {
+                    type: result.mime_type || "audio/wav",
+                });
+                const audioUrl = URL.createObjectURL(blob);
+                audioUrlRef.current = audioUrl;
+
+                const audio = new Audio(audioUrl);
+                audioRef.current = audio;
+
+                audio.onended = () => {
+                    if (requestId === speechRequestRef.current) {
+                        setSpeakingIndex(null);
+                        audioRef.current = null;
+                        URL.revokeObjectURL(audioUrl);
+                        audioUrlRef.current = null;
+                    }
+                };
+
+                audio.onerror = () => {
+                    if (requestId === speechRequestRef.current) {
+                        setSpeakingIndex(null);
+                        audioRef.current = null;
+                        URL.revokeObjectURL(audioUrl);
+                        audioUrlRef.current = null;
+                        setVoiceError(
+                            "Could not play the generated audio. Please try again."
+                        );
+                    }
+                };
+
+                await audio.play();
+            } else {
+                if (!("speechSynthesis" in window)) {
+                    throw new Error("Text-to-speech is not supported in this browser.");
+                }
+
+                const utterance = new SpeechSynthesisUtterance(fullReplyText);
+                utterance.lang = "en-IN";
+                utterance.onend = () => {
+                    if (requestId === speechRequestRef.current) {
+                        setSpeakingIndex(null);
+                    }
+                };
+                utterance.onerror = () => {
+                    if (requestId === speechRequestRef.current) {
+                        setSpeakingIndex(null);
+                        setVoiceError("Could not play the reply. Please try again.");
+                    }
+                };
+
+                window.speechSynthesis.speak(utterance);
+            }
+        } catch (error) {
+            if (requestId === speechRequestRef.current) {
+                setSpeakingIndex(null);
+                setVoiceError(error.message || "Could not play the reply.");
+            }
+        }
+    }
+
+    useEffect(() => {
+        return () => {
+            recognitionRef.current?.stop();
+            if (audioRef.current) audioRef.current.pause();
+            if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
+            if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+        };
+    }, []);
+
     function handleSubmit(event) {
         event.preventDefault();
         handleSend(input);
@@ -247,9 +416,11 @@ export default function OfficialPage({ onLogout, username }) {
             {
                 role: "assistant",
                 text: welcomeMessage,
+                language,
             },
         ]);
 
+        stopAssistantSpeech();
         setHistory([]);
     }
 
@@ -349,6 +520,31 @@ export default function OfficialPage({ onLogout, username }) {
                                         {message.text}
                                     </p>
                                 </div>
+
+                                {message.role === "assistant" && (
+                                    <button
+                                        type="button"
+                                        onClick={() => playAssistantSpeech(message, index)}
+                                        aria-label={
+                                            speakingIndex === index
+                                                ? (message.language === "ml" ? "ശബ്ദം നിർത്തുക" : "Stop speaking")
+                                                : (message.language === "ml" ? "ഉത്തരം കേൾക്കുക" : "Read answer aloud")
+                                        }
+                                        title={
+                                            speakingIndex === index
+                                                ? (message.language === "ml" ? "നിർത്തുക" : "Stop")
+                                                : (message.language === "ml" ? "ഉത്തരം കേൾക്കുക" : "Read aloud")
+                                        }
+                                        className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-gray-600 transition hover:bg-gray-100 hover:text-blue-700"
+                                    >
+                                        <span aria-hidden="true">
+                                            {speakingIndex === index ? "⏹" : "🔊"}
+                                        </span>
+                                        {speakingIndex === index
+                                            ? (message.language === "ml" ? "നിർത്തുക" : "Stop")
+                                            : (message.language === "ml" ? "കേൾക്കുക" : "Listen")}
+                                    </button>
+                                )}
 
                                 {message.role === "assistant" &&
                                     message.data !== undefined && (

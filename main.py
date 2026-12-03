@@ -1,3 +1,6 @@
+from dotenv import load_dotenv
+
+load_dotenv()
 
 from fastapi import (
     FastAPI,
@@ -17,7 +20,13 @@ from fastapi.responses import FileResponse
 import mimetypes
 import os
 import shutil
+import base64
+import requests
+from dotenv import load_dotenv
+from functools import lru_cache
 from pathlib import Path
+
+load_dotenv()
 
 import rag
 import scraper
@@ -26,7 +35,7 @@ import database
 import official_assistant
 import official_auth
 import database_management_auth
-
+import requests
 
 # ============================================================
 # 1. APPLICATION CONFIGURATION
@@ -245,6 +254,11 @@ class LanguageRequest(BaseModel):
         min_length=1,
         max_length=12000,
     )
+
+class SpeechTTSRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=5000)
+    language: Literal["ml"] = "ml"
+
 
 class VoiceLetterGenerateRequest(BaseModel):
     transcript: str = Field(
@@ -882,6 +896,128 @@ def submit_voice_grievance(
     )
 
 # ============================================================
+# BHASHINI TEXT-TO-SPEECH (MALAYALAM)
+# ============================================================
+
+BHASHINI_BASE_URL = os.getenv(
+    "BHASHINI_BASE_URL", "https://meity-auth.ulcacontrib.org"
+).rstrip("/")
+BHASHINI_PIPELINE_ENDPOINT = "/ulca/apis/v0/model/getModelsPipeline"
+# Set this to a pipeline ID that explicitly supports Malayalam TTS.
+BHASHINI_PIPELINE_ID = os.getenv("BHASHINI_PIPELINE_ID", "").strip()
+
+
+@lru_cache(maxsize=1)
+def _get_bhashini_tts_config():
+    user_id = os.getenv("BHASHINI_USER_ID", "").strip()
+    api_key = os.getenv("BHASHINI_API_KEY", "").strip()
+
+    if not user_id or not api_key or not BHASHINI_PIPELINE_ID:
+        raise HTTPException(
+            status_code=503,
+            detail="Bhashini is not configured. Set BHASHINI_USER_ID, BHASHINI_API_KEY and a Malayalam-capable BHASHINI_PIPELINE_ID on the backend.",
+        )
+
+    try:
+        response = requests.post(
+            f"{BHASHINI_BASE_URL}{BHASHINI_PIPELINE_ENDPOINT}",
+            headers={"userID": user_id, "ulcaApiKey": api_key,
+                     "Content-Type": "application/json"},
+            json={
+                "pipelineTasks": [{"taskType": "tts"}],
+                "pipelineRequestConfig": {"pipelineId": BHASHINI_PIPELINE_ID},
+            },
+            timeout=30,
+        )
+        response.raise_for_status()
+        data = response.json()
+    except requests.RequestException as error:
+        raise HTTPException(
+            status_code=502,
+            detail="Could not retrieve the Bhashini TTS pipeline configuration. Check the backend credentials and pipeline ID.",
+        ) from error
+    except ValueError as error:
+        raise HTTPException(status_code=502, detail="Bhashini returned an invalid pipeline configuration.") from error
+
+    endpoint = data.get("pipelineInferenceAPIEndPoint") or {}
+    callback_url = endpoint.get("callbackUrl")
+    inference_key = endpoint.get("inferenceApiKey") or {}
+    auth_name = inference_key.get("name")
+    auth_value = inference_key.get("value")
+
+    tts_task = next(
+        (task for task in data.get("pipelineResponseConfig", [])
+         if task.get("taskType") == "tts"),
+        None,
+    )
+    configs = (tts_task or {}).get("config") or []
+    tts_config = next(
+        (item for item in configs
+         if (item.get("language") or {}).get("sourceLanguage") == "ml"),
+        None,
+    )
+
+    if not all([callback_url, auth_name, auth_value, tts_config, tts_config.get("serviceId")]):
+        raise HTTPException(
+            status_code=502,
+            detail="The configured Bhashini pipeline does not provide a Malayalam TTS service. Verify that the selected pipeline supports Malayalam TTS.",
+        )
+
+    return callback_url, auth_name, auth_value, tts_config["serviceId"]
+
+
+@app.post("/speech/tts")
+def speech_text_to_speech(request: SpeechTTSRequest):
+    callback_url, auth_name, auth_value, service_id = _get_bhashini_tts_config()
+    payload = {
+        "pipelineTasks": [{
+            "taskType": "tts",
+            "config": {
+                "language": {"sourceLanguage": "ml"},
+                "serviceId": service_id,
+                "gender": os.getenv("BHASHINI_TTS_GENDER", "female"),
+                "samplingRate": 8000,
+            },
+        }],
+        "inputData": {"input": [{"source": request.text}]},
+    }
+
+    try:
+        response = requests.post(
+            callback_url,
+            headers={auth_name: auth_value, "Accept": "*/*",
+                     "Content-Type": "application/json"},
+            json=payload,
+            timeout=60,
+        )
+        response.raise_for_status()
+        result = response.json()
+    except requests.RequestException as error:
+        raise HTTPException(status_code=502, detail="Bhashini speech generation request failed. Please try again.") from error
+    except ValueError as error:
+        raise HTTPException(status_code=502, detail="Bhashini returned an invalid speech response.") from error
+
+    audio_content = None
+    for task in result.get("pipelineResponse", []):
+        if task.get("taskType") == "tts":
+            audio_items = task.get("audio") or []
+            if audio_items:
+                audio_content = audio_items[0].get("audioContent")
+                break
+
+    if not audio_content:
+        raise HTTPException(status_code=502, detail="Bhashini did not return Malayalam audio.")
+
+    # Validate that the response contains valid base64 before sending it to the browser.
+    try:
+        base64.b64decode(audio_content, validate=True)
+    except Exception as error:
+        raise HTTPException(status_code=502, detail="Bhashini returned invalid audio data.") from error
+
+    return {"audioContent": audio_content, "mimeType": "audio/wav", "language": "ml"}
+
+
+# ============================================================
 # 15. OFFICIAL GRIEVANCE MANAGEMENT API
 # ============================================================
 
@@ -1504,3 +1640,180 @@ def official_database_clear_all(
             detail=f"Could not clear the grievance database: {error}",
         ) from error
 
+<<<<<<< HEAD
+=======
+    if not audio_bytes:
+        raise HTTPException(
+            status_code=400,
+            detail="Audio file is empty."
+        )
+
+    if len(audio_bytes) > 15 * 1024 * 1024:
+        raise HTTPException(
+            status_code=400,
+            detail="Audio file exceeds 15 MB."
+        )
+
+    suffix = Path(file.filename or "recording.wav").suffix
+
+    with tempfile.NamedTemporaryFile(
+        suffix=suffix,
+        delete=False
+    ) as temp_file:
+        temp_file.write(audio_bytes)
+        temp_path = temp_file.name
+
+    try:
+        transcription = transcribe_audio(temp_path)
+
+        return {
+            "language": "ml",
+            "transcription": transcription
+        }
+
+    except Exception as error:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Speech recognition failed: {str(error)}"
+        )
+
+    finally:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+
+
+
+# ============================================================
+# BHASHINI MALAYALAM TEXT-TO-SPEECH
+# ============================================================
+
+from pydantic import BaseModel, Field
+import base64
+
+
+class BhashiniTTSRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=3000)
+
+
+def get_bhashini_pipeline_config():
+    user_id = os.getenv("BHASHINI_USER_ID")
+    api_key = os.getenv("BHASHINI_ULCA_API_KEY")
+    pipeline_id = os.getenv("BHASHINI_PIPELINE_ID")
+
+    if not all([user_id, api_key, pipeline_id]):
+        raise HTTPException(
+            status_code=500,
+            detail="BHASHINI configuration is incomplete."
+        )
+
+    response = requests.post(
+        "https://meity-auth.ulcacontrib.org/ulca/apis/v0/model/getModelsPipeline",
+        headers={
+            "userID": user_id,
+            "ulcaApiKey": api_key,
+            "Content-Type": "application/json"
+        },
+        json={
+            "pipelineTasks": [{"taskType": "tts"}],
+            "pipelineRequestConfig": {"pipelineId": pipeline_id}
+        },
+        timeout=30
+    )
+
+    response.raise_for_status()
+    data = response.json()
+
+    endpoint = data.get("pipelineInferenceAPIEndPoint", {})
+    inference_key = endpoint.get("inferenceApiKey", {})
+
+    service_id = None
+
+    for task in data.get("pipelineResponseConfig", []):
+        if task.get("taskType") == "tts":
+            for config in task.get("config", []):
+                if config.get("language", {}).get("sourceLanguage") == "ml":
+                    service_id = config.get("serviceId")
+                    break
+
+    if not endpoint.get("callbackUrl") or not inference_key.get("name") or not inference_key.get("value") or not service_id:
+        raise HTTPException(
+            status_code=502,
+            detail="Malayalam TTS configuration is incomplete."
+        )
+
+    return {
+        "callback_url": endpoint["callbackUrl"],
+        "auth_name": inference_key["name"],
+        "auth_value": inference_key["value"],
+        "service_id": service_id
+    }
+
+
+@app.post("/speech/bhashini/tts")
+def bhashini_malayalam_tts(request: BhashiniTTSRequest):
+
+    try:
+        config = get_bhashini_pipeline_config()
+
+        response = requests.post(
+            config["callback_url"],
+            headers={
+                config["auth_name"]: config["auth_value"],
+                "Content-Type": "application/json"
+            },
+            json={
+                "pipelineTasks": [
+                    {
+                        "taskType": "tts",
+                        "config": {
+                            "language": {
+                                "sourceLanguage": "ml"
+                            },
+                            "serviceId": config["service_id"],
+                            "gender": "female",
+                            "samplingRate": 8000
+                        }
+                    }
+                ],
+                "inputData": {
+                    "input": [
+                        {"source": request.text}
+                    ]
+                }
+            },
+            timeout=60
+        )
+
+        response.raise_for_status()
+        result = response.json()
+
+        audio = (
+            result.get("pipelineResponse", [{}])[0]
+            .get("audio", [{}])[0]
+            .get("audioContent")
+        )
+
+        if not audio:
+            raise HTTPException(
+                status_code=502,
+                detail="BHASHINI did not return audio."
+            )
+
+        return {
+            "audio_base64": audio,
+            "mime_type": "audio/wav"
+        }
+
+    except HTTPException:
+        raise
+    except requests.RequestException as error:
+        raise HTTPException(
+            status_code=502,
+            detail=f"BHASHINI request failed: {error}"
+        ) from error
+    except (ValueError, KeyError, IndexError) as error:
+        raise HTTPException(
+            status_code=502,
+            detail="Could not process BHASHINI audio response."
+        ) from error
+>>>>>>> d807169 (Bhashini Update)
