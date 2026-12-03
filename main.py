@@ -1640,8 +1640,6 @@ def official_database_clear_all(
             detail=f"Could not clear the grievance database: {error}",
         ) from error
 
-<<<<<<< HEAD
-=======
     if not audio_bytes:
         raise HTTPException(
             status_code=400,
@@ -1816,4 +1814,3 @@ def bhashini_malayalam_tts(request: BhashiniTTSRequest):
             status_code=502,
             detail="Could not process BHASHINI audio response."
         ) from error
->>>>>>> d807169 (Bhashini Update)
